@@ -1,0 +1,44 @@
+name: Actions Hardening
+description: Scan GitHub Actions workflows for supply-chain and security risks.
+author: KernelGhost-gif
+
+inputs:
+  path:
+    description: Workflow file or directory to scan.
+    required: false
+    default: .github/workflows
+  fail-on:
+    description: Minimum severity that fails the action.
+    required: false
+    default: high
+  sarif-file:
+    description: Destination path for the SARIF report.
+    required: false
+    default: actions-hardening.sarif
+
+outputs:
+  findings-count:
+    description: Number of workflow security findings.
+    value: \${{ steps.scan.outputs.findings-count }}
+  sarif-file:
+    description: Path to the generated SARIF report.
+    value: \${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      name: Scan GitHub Actions workflows
+      shell: bash
+      env:
+        TARGET_PATH: \${{ inputs.path }}
+        FAIL_ON: \${{ inputs.fail-on }}
+        SARIF_FILE: \${{ inputs.sarif-file }}
+      run: |
+        python -m actions_hardening "$TARGET_PATH" \
+          --format sarif \
+          --output "$SARIF_FILE" \
+          --fail-on "$FAIL_ON" \
+          --github-annotations \
+          --github-summary \
+          --github-output

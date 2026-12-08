@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .fixer import fix_paths
+from .github import emit_annotations, write_action_outputs, write_step_summary
 from .renderers import render_json, render_sarif, render_text
 from .scanner import scan_paths
 
@@ -27,6 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[".github/workflows"],
         help="workflow files or directories (default: .github/workflows)",
     )
+    parser.add_argument("--github-annotations", action="store_true", help="emit GitHub Actions annotations")
+    parser.add_argument("--github-summary", action="store_true", help="write a Markdown step summary")
+    parser.add_argument("--github-output", action="store_true", help="write findings-count and sarif-file outputs")
     parser.add_argument(
         "--fix",
         action="store_true",
@@ -76,6 +80,13 @@ def main(argv: list[str] | None = None) -> int:
         "sarif": render_sarif,
     }[args.format]
     output = renderer(findings) + "\n"
+
+    if args.github_annotations:
+        emit_annotations(findings)
+    if args.github_summary:
+        write_step_summary(findings)
+    if args.github_output:
+        write_action_outputs(findings, str(args.output) if args.output else None)
 
     if args.output:
         try:
