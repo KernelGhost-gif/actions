@@ -1,0 +1,22 @@
+name: Vulnerable supply-chain fixture
+
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+
+permissions: write-all
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out contributor code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Print pull request title
+        run: echo "${{ github.event.pull_request.title }}"
+      - name: Download build output
+        uses: actions/download-artifact@v4
+      - name: Execute downloaded installer
+        run: bash artifact/install.sh
