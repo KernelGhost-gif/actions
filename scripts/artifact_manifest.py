@@ -89,6 +89,7 @@ def verify_manifest(directory: Path, manifest: Any) -> list[str]:
             errors.append(f"unsafe path in manifest: {relative_name}")
             continue
 
+        expected_files.add(relative_path.as_posix())
         candidate = root.joinpath(*relative_path.parts)
         try:
             candidate.resolve(strict=False).relative_to(root)
