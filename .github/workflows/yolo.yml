@@ -9,7 +9,8 @@ on:
   pull_request_target:
     types: [labeled]
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   yolo-merge:
