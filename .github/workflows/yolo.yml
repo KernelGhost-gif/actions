@@ -1,0 +1,77 @@
+name: YOLO merge (owner-only)
+
+# This workflow is intentionally metadata-only: it never checks out or executes
+# pull-request code. It uses the trusted base-branch workflow and the built-in
+# GITHUB_TOKEN. Only the repository owner's own same-repository PRs to main can
+# be merged, and only when there are no submitted reviews or pending requests.
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  yolo-merge:
+    if: >-
+      github.event.label.name == 'yolo' &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Verify the PR and merge without a code review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}")"
+          current_head_sha="$(jq -r '.head.sha' <<<"${pr_json}")"
+          pr_author="$(jq -r '.user.login' <<<"${pr_json}")"
+          head_repo="$(jq -r '.head.repo.full_name' <<<"${pr_json}")"
+          base_branch="$(jq -r '.base.ref' <<<"${pr_json}")"
+          is_draft="$(jq -r '.draft' <<<"${pr_json}")"
+
+          [[ "${current_head_sha}" == "${EVENT_HEAD_SHA}" ]] || {
+            echo "::error::PR head changed after the label event; refusing to merge."
+            exit 1
+          }
+          [[ "${pr_author}" == "${GITHUB_REPOSITORY_OWNER}" ]] || {
+            echo "::error::Only a PR authored by the repository owner is eligible."
+            exit 1
+          }
+          [[ "${head_repo}" == "${GITHUB_REPOSITORY}" ]] || {
+            echo "::error::Fork PRs are not eligible."
+            exit 1
+          }
+          [[ "${base_branch}" == "main" && "${is_draft}" == "false" ]] || {
+            echo "::error::Only ready PRs targeting main are eligible."
+            exit 1
+          }
+
+          if jq -e '((.requested_reviewers // []) | length) > 0 or ((.requested_teams // []) | length) > 0' <<<"${pr_json}" >/dev/null; then
+            echo "::error::A review is pending; refusing to merge."
+            exit 1
+          fi
+
+          reviews_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews")"
+          review_count="$(jq 'length' <<<"${reviews_json}")"
+          if [[ "${review_count}" -ne 0 ]]; then
+            echo "::error::The PR already has ${review_count} submitted review(s); refusing to merge."
+            exit 1
+          fi
+
+          echo "All checks passed. Merging PR #${PR_NUMBER} at ${EVENT_HEAD_SHA}."
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/merge" \
+            -f sha="${EVENT_HEAD_SHA}" \
+            -f merge_method=merge
