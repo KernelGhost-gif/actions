@@ -81,7 +81,7 @@ def _pin_action(action: str, resolver: Callable[[str, str], str]) -> tuple[str, 
     if action.startswith("./") or action.startswith("docker://"):
         return None
     action_path, separator, tag = action.rpartition("@")
-    if not separator or not tag:
+    if not separator or not tag or SHA_RE.fullmatch(tag):
         return None
 
     parts = action_path.split("/")
