@@ -18,7 +18,7 @@ from yaml.nodes import MappingNode, Node, ScalarNode
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 USES_LINE_RE = re.compile(
-    r"^(?P<prefix>\s*uses:\s*)(?P<quote>['\"]?)"
+    r"^(?P<prefix>\s*(?:-\s*)?uses:\s*)(?P<quote>['\"]?)"
     r"(?P<value>[^'\"\s#]+)(?P=quote)(?P<comment>\s+#.*)?"
     r"(?P<newline>\r?\n)?$"
 )
