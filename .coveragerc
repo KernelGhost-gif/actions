@@ -1,0 +1,9 @@
+[run]
+branch = True
+source = actions_hardening
+omit =
+    actions_hardening/__main__.py
+
+[report]
+show_missing = True
+skip_covered = True
