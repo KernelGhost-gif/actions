@@ -1,0 +1,10 @@
+name: Unverified artifact consumer
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  consume:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - run: ./dist/install.sh
