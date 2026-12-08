@@ -64,6 +64,21 @@ def verify_manifest(directory: Path, manifest: Any) -> list[str]:
         return ["manifest 'files' must be a JSON object"]
 
     errors: list[str] = []
+    expected_files: set[str] = set()
+    actual_files: set[str] = set()
+
+    # Inventory the complete artifact tree before checking listed digests. A
+    # manifest must authenticate the file set as well as the file contents.
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            errors.append(
+                f"symbolic link is not supported in artifact directory: "
+                f"{path.relative_to(root).as_posix()}"
+            )
+            continue
+        if path.is_file():
+            actual_files.add(path.relative_to(root).as_posix())
+
     for relative_name, expected_digest in sorted(entries.items()):
         if not isinstance(relative_name, str) or not relative_name:
             errors.append(f"invalid file path: {relative_name!r}")
@@ -96,6 +111,9 @@ def verify_manifest(directory: Path, manifest: Any) -> list[str]:
         actual_digest = sha256_file(candidate)
         if actual_digest != expected_digest:
             errors.append(f"checksum mismatch: {relative_name}")
+
+    for relative_name in sorted(actual_files - expected_files):
+        errors.append(f"unmanifested artifact file: {relative_name}")
 
     return errors
 
