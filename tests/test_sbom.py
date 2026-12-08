@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,6 +44,25 @@ class SbomTests(unittest.TestCase):
             parsed = json.loads(result.read_text(encoding="utf-8"))
         self.assertEqual(result, target)
         self.assertEqual(parsed["specVersion"], "1.5")
+
+    def test_standalone_script_runs_without_pythonpath_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "sbom.cdx.json"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "create_sbom.py"),
+                    "--output",
+                    str(target),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(target.is_file())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["specVersion"], "1.5")
 
     def test_missing_dependency_version_is_not_silently_omitted(self) -> None:
         with patch("create_sbom.version", side_effect=LookupError("missing package")):
