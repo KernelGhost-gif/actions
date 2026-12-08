@@ -43,6 +43,14 @@ class ArtifactManifestTests(unittest.TestCase):
         errors = verify_manifest(self.root, self.manifest)
         self.assertTrue(any("missing artifact file" in error for error in errors))
 
+    def test_detects_unmanifested_nested_artifact(self) -> None:
+        unexpected = self.root / "build" / "injected.sh"
+        unexpected.write_text("echo untrusted payload", encoding="utf-8")
+
+        errors = verify_manifest(self.root, self.manifest)
+
+        self.assertIn("unmanifested artifact file: build/injected.sh", errors)
+
     def test_rejects_path_traversal(self) -> None:
         unsafe_manifest = {
             "schema_version": 1,
