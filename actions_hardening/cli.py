@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .fixer import fix_paths
 from .renderers import render_json, render_sarif, render_text
 from .scanner import scan_paths
 
@@ -25,6 +26,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=[".github/workflows"],
         help="workflow files or directories (default: .github/workflows)",
+    )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="pin action tags and apply safe token-permission remediations before scanning",
     )
     parser.add_argument(
         "--format",
@@ -49,8 +55,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.fix:
+            report = fix_paths(args.paths)
+            print(
+                f"Remediated {len(report.changed_files)} workflow file(s): "
+                f"{report.pinned_actions} action pin(s), "
+                f"{report.permission_changes} permission change(s).",
+                file=sys.stderr,
+            )
+            for manual_item in report.manual_items:
+                print(f"MANUAL: {manual_item}", file=sys.stderr)
         findings = scan_paths(args.paths)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"actions-hardening: error: {exc}", file=sys.stderr)
         return 2
 
