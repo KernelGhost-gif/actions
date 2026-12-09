@@ -19,10 +19,10 @@ inputs:
 outputs:
   findings-count:
     description: Number of workflow security findings.
-    value: \${{ steps.scan.outputs.findings-count }}
+    value: ${{ steps.scan.outputs.findings-count }}
   sarif-file:
     description: Path to the generated SARIF report.
-    value: \${{ steps.scan.outputs.sarif-file }}
+    value: ${{ steps.scan.outputs.sarif-file }}
 
 runs:
   using: composite
@@ -31,9 +31,9 @@ runs:
       name: Scan GitHub Actions workflows
       shell: bash
       env:
-        TARGET_PATH: \${{ inputs.path }}
-        FAIL_ON: \${{ inputs.fail-on }}
-        SARIF_FILE: \${{ inputs.sarif-file }}
+        TARGET_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
         python -m actions_hardening "$TARGET_PATH" \
           --format sarif \
