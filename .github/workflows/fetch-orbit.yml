@@ -1,0 +1,71 @@
+name: Fetch Orbit source artifact
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/fetch-orbit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch-orbit:
+    name: Clone Orbit and package source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clone Orbit read-only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          repo_url="https://github.com/Neonwave175/Orbit.git"
+          branch="main"
+          source_dir="orbit-source"
+          artifact_dir="artifact"
+
+          git -c protocol.file.allow=never clone \
+            --depth=1 \
+            --no-tags \
+            --single-branch \
+            --branch "$branch" \
+            "$repo_url" "$source_dir"
+
+          commit="$(git -C "$source_dir" rev-parse --verify HEAD)"
+          test -n "$commit"
+
+          mkdir -p "$artifact_dir"
+          git -C "$source_dir" archive --format=tar "$commit" | tar -xf - -C "$artifact_dir"
+
+          cat > "$artifact_dir/SOURCE_INFO.txt" <<EOF
+          repository=https://github.com/Neonwave175/Orbit
+          branch=$branch
+          commit=$commit
+          archive_method=git-archive
+          generated_by=KernelGhost-gif/actions
+          run_id=$GITHUB_RUN_ID
+          EOF
+
+          (
+            cd "$artifact_dir"
+            find . -type f ! -name SHA256SUMS -print0 |
+              LC_ALL=C sort -z |
+              xargs -0 -r sha256sum
+          ) > "$artifact_dir/SHA256SUMS"
+
+          tar -C "$artifact_dir" -czf orbit-source.tar.gz .
+          sha256sum orbit-source.tar.gz > orbit-source.tar.gz.sha256
+
+      - name: Upload immutable source artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: orbit-source-${{ github.run_id }}
+          path: |
+            orbit-source.tar.gz
+            orbit-source.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
