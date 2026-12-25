@@ -321,10 +321,42 @@ jobs:
           sudo grub-mkrescue -o "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" "$ISO" -- -volid LUNAOS_ARM64
           test -s "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE"
 
+          ISO_PATH="$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE"
           mkdir -p "$RUNNER_TEMP/iso-check"
-          xorriso -osirrox on -indev "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" \
-            -extract /EFI/BOOT/BOOTAA64.EFI "$RUNNER_TEMP/iso-check/BOOTAA64.EFI"
-          file "$RUNNER_TEMP/iso-check/BOOTAA64.EFI"
+
+          # The UEFI loader lives inside the El Torito EFI System Partition image;
+          # it is not necessarily a normal file in the ISO's visible directory tree.
+          xorriso -indev "$ISO_PATH" -report_el_torito plain \
+            | tee "$RUNNER_TEMP/iso-check/eltorito-report.txt"
+          grep -Eiq 'UEFI|0xEF|0xef' "$RUNNER_TEMP/iso-check/eltorito-report.txt"
+
+          xorriso -osirrox on -indev "$ISO_PATH" \
+            -extract_boot_images "$RUNNER_TEMP/iso-check/boot-images"
+
+          shopt -s nullglob
+          efi_images=("$RUNNER_TEMP/iso-check/boot-images"/eltorito_img*_uefi.img)
+          if (( ${#efi_images[@]} == 0 )); then
+            echo "No El Torito UEFI boot image was found in the ARM64 ISO." >&2
+            find "$RUNNER_TEMP/iso-check/boot-images" -maxdepth 2 -type f -print >&2
+            exit 1
+          fi
+
+          aa64_found=0
+          for efi_image in "${efi_images[@]}"; do
+            if mdir -i "$efi_image" ::/EFI/BOOT/BOOTAA64.EFI >/dev/null 2>&1; then
+              echo "Verified ARM64 UEFI fallback loader inside $efi_image"
+              aa64_found=1
+              break
+            fi
+          done
+          if (( aa64_found == 0 )); then
+            echo "The EFI boot image does not contain EFI/BOOT/BOOTAA64.EFI." >&2
+            for efi_image in "${efi_images[@]}"; do
+              echo "Contents of $efi_image:" >&2
+              mdir -i "$efi_image" ::/EFI/BOOT >&2 || true
+            done
+            exit 1
+          fi
           file "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE"
           sha256sum "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" \
             | tee "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE.sha256"
