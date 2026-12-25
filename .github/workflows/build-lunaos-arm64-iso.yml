@@ -1,0 +1,313 @@
+name: Build LunaOS Desktop ARM64 UEFI ISO
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-lunaos-arm64-iso.yml"
+  workflow_dispatch:
+    inputs:
+      desktop_ref:
+        description: "Branch, tag or ref in Luna-Not-Unix/lunaos-desktop"
+        required: true
+        default: "fix/desktop-stability-terminal-szh"
+      iso_name:
+        description: "Output ISO filename without .iso"
+        required: false
+        default: "lunaos-desktop-live-arm64"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lunaos-arm64-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-arm64-iso:
+    name: Native ARM64 desktop and UEFI ISO
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      DESKTOP_REPO: Luna-Not-Unix/lunaos-desktop
+      DESKTOP_REF: ${{ inputs.desktop_ref || 'fix/desktop-stability-terminal-szh' }}
+      ISO_BASENAME: ${{ inputs.iso_name || 'lunaos-desktop-live-arm64' }}
+
+    steps:
+      - name: Fetch LunaOS desktop source
+        run: |
+          set -euo pipefail
+          mkdir -p lunaos-desktop
+          git -C lunaos-desktop init --object-format=sha256
+          git -C lunaos-desktop remote add origin "https://github.com/${DESKTOP_REPO}.git"
+          git -C lunaos-desktop fetch --depth=1 origin "$DESKTOP_REF"
+          git -C lunaos-desktop checkout --detach FETCH_HEAD
+          git -C lunaos-desktop log -1 --oneline
+
+      - name: Verify native AArch64 runner
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "arm64"
+          test "$(uname -m)" = "aarch64"
+          echo "Native runner: $(uname -m)"
+          echo "Debian architecture: $(dpkg --print-architecture)"
+
+      - name: Install build, Qt, rootfs and UEFI ISO dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ libssl-dev libpam0g-dev \
+            qt6-base-dev qt6-declarative-dev qt6-wayland-dev qt6-svg-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml \
+            qml6-module-qtqml-workerscript qml6-module-qtwayland-compositor \
+            debootstrap squashfs-tools xorriso grub-common grub-efi-arm64-bin \
+            mtools dosfstools file binutils
+
+      - name: Build LunaOS desktop for AArch64
+        working-directory: lunaos-desktop
+        run: |
+          set -euo pipefail
+          cmake -S shell -B shell/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build shell/build --parallel
+          file shell/build/lunaos-desktop
+          readelf -h shell/build/lunaos-desktop | grep -E 'Class:|Machine:'
+          readelf -h shell/build/lunaos-desktop | grep -q 'AArch64'
+          if ldd shell/build/lunaos-desktop | grep -q "not found"; then
+            ldd shell/build/lunaos-desktop
+            exit 1
+          fi
+          ./shell/build/terminal-service-smoke
+          test -s shell/build/LunaOS/qmldir
+
+      - name: Create Ubuntu Noble ARM64 live root filesystem
+        run: |
+          set -euo pipefail
+          if [[ ! "$ISO_BASENAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid ISO filename: use letters, numbers, dot, underscore or dash." >&2
+            exit 2
+          fi
+
+          WORK="$GITHUB_WORKSPACE/iso-build-arm64"
+          ROOT="$WORK/chroot"
+          ISO="$WORK/iso"
+          ISO_FILE="$ISO_BASENAME.iso"
+          rm -rf "$WORK"
+          mkdir -p "$ROOT" "$ISO/casper" "$ISO/boot/grub"
+          sudo chown root:root "$ROOT"
+
+          echo "::group::Bootstrap Ubuntu 24.04 ARM64"
+          sudo debootstrap --arch=arm64 --variant=minbase \
+            noble "$ROOT" http://ports.ubuntu.com/ubuntu-ports/
+          echo "::endgroup::"
+
+          sudo tee "$ROOT/etc/apt/sources.list" >/dev/null <<'SOURCES'
+          deb http://ports.ubuntu.com/ubuntu-ports noble main restricted universe multiverse
+          deb http://ports.ubuntu.com/ubuntu-ports noble-updates main restricted universe multiverse
+          deb http://ports.ubuntu.com/ubuntu-ports noble-security main restricted universe multiverse
+          SOURCES
+
+          echo "lunaos" | sudo tee "$ROOT/etc/hostname" >/dev/null
+          sudo tee "$ROOT/etc/hosts" >/dev/null <<'HOSTS'
+          127.0.0.1 localhost lunaos
+          ::1       localhost ip6-localhost ip6-loopback
+          HOSTS
+
+          sudo mkdir -p "$ROOT/dev/pts" "$ROOT/proc" "$ROOT/sys"
+          sudo mount --bind /dev "$ROOT/dev"
+          sudo mount --bind /dev/pts "$ROOT/dev/pts"
+          sudo mount -t proc proc "$ROOT/proc"
+          sudo mount -t sysfs sysfs "$ROOT/sys"
+
+          cleanup_mounts() {
+            sudo umount -lf "$ROOT/sys" 2>/dev/null || true
+            sudo umount -lf "$ROOT/proc" 2>/dev/null || true
+            sudo umount -lf "$ROOT/dev/pts" 2>/dev/null || true
+            sudo umount -lf "$ROOT/dev" 2>/dev/null || true
+          }
+          trap cleanup_mounts EXIT
+
+          echo "::group::Install ARM64 kernel and desktop runtime"
+          printf '#!/bin/sh\nexit 101\n' | sudo tee "$ROOT/usr/sbin/policy-rc.d" >/dev/null
+          sudo chmod 0755 "$ROOT/usr/sbin/policy-rc.d"
+          sudo chroot "$ROOT" /bin/bash -e <<'CHROOT'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            systemd-sysv dbus udev kmod iproute2 ca-certificates curl sudo locales python3 \
+            libpam0g network-manager bubblewrap \
+            linux-image-generic linux-firmware casper initramfs-tools libssl3t64 \
+            libqt6core6t64 libqt6gui6t64 libqt6network6t64 libqt6qml6 \
+            libqt6quick6 libqt6quickcontrols2-6 libqt6quicktemplates2-6 \
+            libqt6svg6 libqt6waylandcompositor6 qt6-wayland qt6-qpa-plugins \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml \
+            qml6-module-qtqml-workerscript qml6-module-qtwayland-compositor \
+            libegl1 libgl1 libgl1-mesa-dri libgbm1 libgles2 libdrm2 libxkbcommon0 \
+            libinput10 libmtdev1t64 libfontconfig1 libfreetype6 libdbus-1-3 \
+            xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-all \
+            xserver-xorg-video-fbdev xinit xauth x11-xserver-utils \
+            xdg-utils xdg-user-dirs thunar \
+            fonts-inter fonts-jetbrains-mono fonts-dejavu-core \
+            sway swaybg swaylock swayidle foot wofi wl-clipboard grim slurp xwayland seatd \
+            flatpak
+
+          getent group lunaos-admin >/dev/null 2>&1 || groupadd --system lunaos-admin
+          getent group lunaos-users >/dev/null 2>&1 || groupadd --system lunaos-users
+
+          if ! id -u luna >/dev/null 2>&1; then
+            luna_groups="lunaos-users,lunaos-admin"
+            for group in video render input audio netdev plugdev; do
+              if getent group "$group" >/dev/null 2>&1; then
+                luna_groups="$luna_groups,$group"
+              fi
+            done
+            useradd --create-home --shell /bin/bash --groups "$luna_groups" luna
+            passwd -d luna || true
+            mkdir -p /home/luna/Desktop /home/luna/Documents /home/luna/Downloads /home/luna/Pictures
+            chown -R luna:luna /home/luna
+          fi
+
+          systemctl enable NetworkManager.service || true
+          mkdir -p /etc/NetworkManager/conf.d
+          printf '[ifupdown]\nmanaged=true\n' > /etc/NetworkManager/conf.d/10-lunaos-network.conf
+          locale-gen en_US.UTF-8 || true
+          flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          update-initramfs -c -k all || update-initramfs -u -k all
+          rm -f /usr/sbin/policy-rc.d
+          apt-get clean
+          rm -rf /var/lib/apt/lists/*
+          CHROOT
+          echo "::endgroup::"
+
+          MULTIARCH=aarch64-linux-gnu
+          QML_DIR="$ROOT/usr/lib/$MULTIARCH/qt6/qml/LunaOS"
+          sudo mkdir -p \
+            "$ROOT/opt/lunaos/bin/LunaOS" "$ROOT/opt/lunaos/sway" \
+            "$ROOT/opt/lunaos/assets/wallpapers" "$ROOT/usr/share/wayland-sessions" \
+            "$QML_DIR" "$ROOT/usr/local/libexec" "$ROOT/etc/sudoers.d" "$ROOT/etc/pam.d"
+
+          sudo install -m 0755 lunaos-desktop/shell/build/lunaos-desktop "$ROOT/opt/lunaos/bin/lunaos-desktop"
+          sudo install -m 0644 lunaos-desktop/shell/build/LunaOS/qmldir "$ROOT/opt/lunaos/bin/LunaOS/qmldir"
+          sudo install -m 0644 lunaos-desktop/shell/build/LunaOS/qmldir "$QML_DIR/qmldir"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-session "$ROOT/opt/lunaos/bin/lunaos-session"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-sway-session "$ROOT/opt/lunaos/bin/lunaos-sway-session"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-sway-status "$ROOT/opt/lunaos/bin/lunaos-sway-status"
+          sudo install -m 0644 lunaos-desktop/shell/packaging/sway/config "$ROOT/opt/lunaos/sway/config"
+          sudo install -m 0644 lunaos-desktop/shell/packaging/sway/foot.ini "$ROOT/opt/lunaos/sway/foot.ini"
+          sudo install -m 0644 lunaos-desktop/shell/packaging/sway/lunaos-sway.desktop "$ROOT/usr/share/wayland-sessions/lunaos-sway.desktop"
+          sudo install -m 0644 lunaos-desktop/shell/qml/assets/wallpapers/misty-pine.jpg "$ROOT/opt/lunaos/assets/wallpapers/misty-pine.jpg"
+          sudo install -m 0644 lunaos-desktop/shell/packaging/systemd/lunaos-shell.service "$ROOT/etc/systemd/system/lunaos-shell.service"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/luna-pkg "$ROOT/usr/local/bin/luna-pkg"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-account-helper "$ROOT/usr/local/libexec/lunaos-account-helper"
+          sudo install -m 0440 lunaos-desktop/shell/packaging/sudoers/lunaos-account-helper "$ROOT/etc/sudoers.d/lunaos-account-helper"
+          sudo install -m 0644 lunaos-desktop/shell/packaging/pam/lunaos "$ROOT/etc/pam.d/lunaos"
+          sudo chroot "$ROOT" visudo -cf /etc/sudoers.d/lunaos-account-helper
+
+          sudo tee "$ROOT/opt/lunaos/bin/lunaos-live-launch" >/dev/null <<'LAUNCH'
+          #!/bin/sh
+          set -eu
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/runtime-$(id -u)}"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export QT_QUICK_CONTROLS_STYLE=Basic
+          export QML2_IMPORT_PATH="/opt/lunaos/qml:/opt/lunaos/bin:/usr/lib/aarch64-linux-gnu/qt6/qml"
+
+          if [ -r /proc/cmdline ] && grep -qw "lunaos.session=sway" /proc/cmdline; then
+            exec /opt/lunaos/bin/lunaos-sway-session
+          fi
+
+          LOG=/tmp/lunaos-shell.log
+          IS_QEMU=0
+          if [ -r /sys/class/dmi/id/sys_vendor ] && grep -qi QEMU /sys/class/dmi/id/sys_vendor; then
+            IS_QEMU=1
+          fi
+          if [ "$IS_QEMU" -eq 0 ] && [ -e /dev/dri/card0 ]; then
+            export QT_QPA_PLATFORM=eglfs
+            export QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+            if /opt/lunaos/bin/lunaos-desktop --socket-name lunaos-0 >"$LOG" 2>&1; then
+              exit 0
+            fi
+          fi
+
+          cat > "$HOME/.xinitrc" <<'XINIT'
+          #!/bin/sh
+          xsetroot -cursor_name left_ptr 2>/dev/null || true
+          export QT_QPA_PLATFORM=xcb
+          export QT_XCB_GL_INTEGRATION=xcb_egl
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export QT_QUICK_CONTROLS_STYLE=Basic
+          export QML2_IMPORT_PATH="/opt/lunaos/qml:/opt/lunaos/bin:/usr/lib/aarch64-linux-gnu/qt6/qml"
+          exec /opt/lunaos/bin/lunaos-desktop --socket-name lunaos-0 >>/tmp/lunaos-shell.log 2>&1
+          XINIT
+          chmod 0755 "$HOME/.xinitrc"
+          exec startx "$HOME/.xinitrc" -- :0 vt1 -nolisten tcp -keeptty >>"$LOG" 2>&1
+          LAUNCH
+          sudo chmod 0755 "$ROOT/opt/lunaos/bin/lunaos-live-launch"
+
+          sudo mkdir -p "$ROOT/etc/systemd/system/getty@tty1.service.d"
+          sudo tee "$ROOT/etc/systemd/system/getty@tty1.service.d/autologin.conf" >/dev/null <<'AUTOLOGIN'
+          [Service]
+          ExecStart=
+          ExecStart=-/sbin/agetty --autologin luna --noclear %I $TERM
+          AUTOLOGIN
+          sudo tee "$ROOT/home/luna/.bash_profile" >/dev/null <<'PROFILE'
+          if [ -z "${DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+            exec /opt/lunaos/bin/lunaos-live-launch
+          fi
+          PROFILE
+          sudo chroot "$ROOT" chown luna:luna /home/luna/.bash_profile
+
+          VMLINUZ=$(find "$ROOT/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -n 1)
+          INITRD=$(find "$ROOT/boot" -maxdepth 1 -name 'initrd.img-*' | sort -V | tail -n 1)
+          test -s "$VMLINUZ" && test -s "$INITRD"
+          sudo cp "$VMLINUZ" "$ISO/casper/vmlinuz"
+          sudo cp "$INITRD" "$ISO/casper/initrd"
+
+          cleanup_mounts
+          trap - EXIT
+          sudo mksquashfs "$ROOT" "$ISO/casper/filesystem.squashfs" -comp zstd -Xcompression-level 10 -noappend
+          sudo du -sx --block-size=1 "$ROOT" | cut -f1 | sudo tee "$ISO/casper/filesystem.size" >/dev/null
+
+          sudo tee "$ISO/boot/grub/grub.cfg" >/dev/null <<'GRUB'
+          set default=0
+          set timeout=5
+
+          menuentry "LunaOS Desktop (ARM64 Live)" {
+            linux /casper/vmlinuz boot=casper quiet splash ---
+            initrd /casper/initrd
+          }
+
+          menuentry "LunaOS Sway (ARM64 Wayland)" {
+            linux /casper/vmlinuz boot=casper lunaos.session=sway quiet ---
+            initrd /casper/initrd
+          }
+
+          menuentry "LunaOS Desktop (ARM64 Safe Graphics)" {
+            linux /casper/vmlinuz boot=casper nomodeset ---
+            initrd /casper/initrd
+          }
+          GRUB
+
+          echo "Building ARM64 UEFI ISO..."
+          sudo grub-mkrescue -o "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" "$ISO" -- -volid LUNAOS_ARM64
+          test -s "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE"
+
+          mkdir -p "$RUNNER_TEMP/iso-check"
+          xorriso -osirrox on -indev "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" \
+            -extract /EFI/BOOT/BOOTAA64.EFI "$RUNNER_TEMP/iso-check/BOOTAA64.EFI"
+          file "$RUNNER_TEMP/iso-check/BOOTAA64.EFI"
+          file "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE"
+          sha256sum "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE" \
+            | tee "$GITHUB_WORKSPACE/iso-build-arm64/$ISO_FILE.sha256"
+          echo "ISO_FILE=$ISO_FILE" >> "$GITHUB_ENV"
+
+      - name: Upload ARM64 UEFI ISO and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lunaos-desktop-arm64-uefi-iso
+          path: |
+            iso-build-arm64/${{ env.ISO_FILE }}
+            iso-build-arm64/${{ env.ISO_FILE }}.sha256
+          retention-days: 14
+          if-no-files-found: error
