@@ -80,6 +80,34 @@ jobs:
           ./shell/build/terminal-service-smoke
           test -s shell/build/LunaOS/qmldir
 
+      - name: Validate LunaOS packaging inputs
+        working-directory: lunaos-desktop
+        run: |
+          set -euo pipefail
+          required_files=(
+            shell/build/lunaos-desktop
+            shell/build/LunaOS/qmldir
+            shell/packaging/scripts/lunaos-session
+            shell/packaging/scripts/lunaos-sway-session
+            shell/packaging/sway/lunaos-sway-status
+            shell/packaging/sway/config
+            shell/packaging/sway/foot.ini
+            shell/packaging/sway/lunaos-sway.desktop
+            shell/qml/assets/wallpapers/misty-pine.jpg
+            shell/packaging/systemd/lunaos-shell.service
+            shell/packaging/scripts/luna-pkg
+            shell/packaging/scripts/lunaos-account-helper
+            shell/packaging/sudoers/lunaos-account-helper
+            shell/packaging/pam/lunaos
+          )
+          for file in "${required_files[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "Missing required LunaOS packaging input: $file" >&2
+              exit 1
+            fi
+          done
+          echo "All LunaOS packaging inputs are present."
+
       - name: Create Ubuntu Noble ARM64 live root filesystem
         run: |
           set -euo pipefail
@@ -192,7 +220,7 @@ jobs:
           sudo install -m 0644 lunaos-desktop/shell/build/LunaOS/qmldir "$QML_DIR/qmldir"
           sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-session "$ROOT/opt/lunaos/bin/lunaos-session"
           sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-sway-session "$ROOT/opt/lunaos/bin/lunaos-sway-session"
-          sudo install -m 0755 lunaos-desktop/shell/packaging/scripts/lunaos-sway-status "$ROOT/opt/lunaos/bin/lunaos-sway-status"
+          sudo install -m 0755 lunaos-desktop/shell/packaging/sway/lunaos-sway-status "$ROOT/opt/lunaos/bin/lunaos-sway-status"
           sudo install -m 0644 lunaos-desktop/shell/packaging/sway/config "$ROOT/opt/lunaos/sway/config"
           sudo install -m 0644 lunaos-desktop/shell/packaging/sway/foot.ini "$ROOT/opt/lunaos/sway/foot.ini"
           sudo install -m 0644 lunaos-desktop/shell/packaging/sway/lunaos-sway.desktop "$ROOT/usr/share/wayland-sessions/lunaos-sway.desktop"
